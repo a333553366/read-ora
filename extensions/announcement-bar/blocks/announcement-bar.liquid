@@ -1,55 +1,210 @@
-{% assign cfg = app.metafields.readora.settings.value %}
-{% if cfg.active == true %}
-<x-readora data-settings="{{ cfg | json | escape }}" ></x-readora>
+{%- assign cfg = app.metafields.readora.settings.value -%}
+{%- if cfg.active == true -%}
+{%- assign rd_lang = request.locale.iso_code | downcase | split: '-' | first -%}
+{%- case rd_lang -%}
+  {%- when 'zh' -%}{%- assign rd_label = '阅读进度' -%}
+  {%- when 'ja' -%}{%- assign rd_label = '読書の進捗' -%}
+  {%- when 'de' -%}{%- assign rd_label = 'Lesefortschritt' -%}
+  {%- when 'fr' -%}{%- assign rd_label = 'Progression de lecture' -%}
+  {%- when 'es' -%}{%- assign rd_label = 'Progreso de lectura' -%}
+  {%- else -%}{%- assign rd_label = 'Reading progress' -%}
+{%- endcase -%}
+<x-readora data-settings="{{ cfg | json | escape }}" data-label="{{ rd_label | escape }}"></x-readora>
 <script>
-(()=>{
- if(customElements.get('x-readora')) return;
- function render(root,c,demo=false){
-  root.replaceChildren();
-  const el=(tag,text='',parent=root)=>{
-    const n=document.createElement(tag);
-    n.textContent=text;
-    parent.append(n);
-    return n;
-  };
-  const button=(text,fn)=>{
-    const b=el('button',text);
-    b.type='button';
-    b.style.cssText='margin:4px;padding:9px 14px;border:0;border-radius:8px;cursor:pointer;color:white;background:'+c.accent;
-    b.onclick=fn;
-    return b;
-  };
-  const copy=async(text,b)=>{
-    try {await navigator.clipboard.writeText(text); b.textContent='Copied!'}
-    catch {b.textContent='Select and copy manually'}
-  };
-  root.style.cssText='display:block;font:inherit;overflow-wrap:anywhere;padding:12px';
-  const floating=()=>{if(!demo)Object.assign(root.style,{position:'fixed',right:'12px',bottom:'12px',background:'white',borderRadius:'12px',boxShadow:'0 2px 15px #0002',zIndex:9999})};
+(function () {
+  if (customElements.get("x-readora")) return;
 
- root.style.padding='0';
- if(!demo)Object.assign(root.style,{position:'fixed',left:0,right:0,zIndex:99999,[c.position==='bottom'?'bottom':'top']:0});
- const bar=el('div');
- bar.style.cssText='background:'+c.accent+';height:'+c.height+'px';
- function update(){bar.style.width=(demo?64:Math.max(0,Math.min(100,scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight)*100)))+'%'}
- update();
- if(!demo){
-   window.addEventListener('scroll',update,{passive:true});
-   window.addEventListener('resize',update);
-   return ()=>{window.removeEventListener('scroll',update);window.removeEventListener('resize',update)};
- }
+  var HEX = /^#[0-9a-f]{6}$/i;
+  var DEFAULTS = {
+    style: "solid",
+    position: "top",
+    height: 5,
+    accent: "#176457",
+    accent2: "#3ddc97",
+    rounded: true,
+    showPercent: false,
+    smooth: true,
+    hideAtTop: false
+  };
 
-}
+  function normalize(raw) {
+    var s = raw && typeof raw === "object" ? raw : {};
+    var c = {};
+    for (var k in DEFAULTS) c[k] = DEFAULTS[k];
+    if (s.style === "solid" || s.style === "gradient" || s.style === "glow" || s.style === "striped") c.style = s.style;
+    if (s.position === "top" || s.position === "bottom") c.position = s.position;
+    if (typeof s.height === "number" && isFinite(s.height) && s.height >= 2 && s.height <= 20) c.height = Math.round(s.height);
+    if (typeof s.accent === "string" && HEX.test(s.accent)) c.accent = s.accent;
+    if (typeof s.accent2 === "string" && HEX.test(s.accent2)) c.accent2 = s.accent2;
+    c.rounded = s.rounded !== false;
+    c.showPercent = s.showPercent === true;
+    c.smooth = s.smooth !== false;
+    c.hideAtTop = s.hideAtTop === true;
+    return c;
+  }
 
- customElements.define('x-readora',class extends HTMLElement{
-   connectedCallback(){this.cleanup=render(this,JSON.parse(this.dataset.settings))}
-   disconnectedCallback(){this.cleanup?.()}
- });
+  function rgba(hex, a) {
+    var n = parseInt(hex.slice(1), 16);
+    return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+  }
+
+  // Everything lives inside a shadow root so theme CSS can never touch the bar.
+  var CSS = [
+    ":host{position:fixed;left:0;right:0;z-index:2147483000;display:block;height:0;pointer-events:none;contain:layout style}",
+    ":host([data-pos=top]){top:0}",
+    ":host([data-pos=bottom]){bottom:0}",
+    ".wrap{position:relative;width:100%;height:var(--h,5px);opacity:1;transition:opacity .28s ease}",
+    ".wrap.is-hidden{opacity:0}",
+    ".bar{position:absolute;left:0;top:0;bottom:0;width:0%;height:100%}",
+    ".badge{position:absolute;left:0;display:none;align-items:center;padding:4px 8px;border-radius:999px;background:rgba(15,23,42,.86);color:#fff;font:600 11px/1 ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;letter-spacing:.02em;font-variant-numeric:tabular-nums;white-space:nowrap;box-shadow:0 4px 12px rgba(15,23,42,.22);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);transform:translateX(-50%)}",
+    ".badge.is-on{display:inline-flex}",
+    "@keyframes rd-stripes{from{background-position:0 0}to{background-position:28px 0}}",
+    "@media (prefers-reduced-motion:reduce){.bar{animation:none!important}.wrap{transition:none}}"
+  ].join("");
+
+  class ReadoraBar extends HTMLElement {
+    connectedCallback() {
+      if (this._cleanup) return;
+      var self = this;
+
+      var raw = {};
+      try { raw = JSON.parse(self.getAttribute("data-settings") || "{}"); } catch (e) {}
+      var cfg = normalize(raw);
+
+      var root = self.shadowRoot || self.attachShadow({ mode: "open" });
+      root.textContent = "";
+
+      var style = document.createElement("style");
+      style.textContent = CSS;
+
+      var wrap = document.createElement("div");
+      wrap.className = "wrap";
+      var bar = document.createElement("div");
+      bar.className = "bar";
+      var badge = document.createElement("div");
+      badge.className = "badge";
+      wrap.appendChild(bar);
+      wrap.appendChild(badge);
+      root.appendChild(style);
+      root.appendChild(wrap);
+
+      self.setAttribute("data-pos", cfg.position);
+      self.setAttribute("role", "progressbar");
+      self.setAttribute("aria-label", self.getAttribute("data-label") || "Reading progress");
+      self.setAttribute("aria-valuemin", "0");
+      self.setAttribute("aria-valuemax", "100");
+      self.setAttribute("aria-valuenow", "0");
+      wrap.style.setProperty("--h", cfg.height + "px");
+
+      if (cfg.style === "solid") {
+        bar.style.background = cfg.accent;
+      } else if (cfg.style === "striped") {
+        bar.style.background = "repeating-linear-gradient(135deg," + cfg.accent + " 0 10px," + cfg.accent2 + " 10px 20px)";
+        bar.style.backgroundSize = "28px 100%";
+        bar.style.animation = "rd-stripes .8s linear infinite";
+      } else {
+        bar.style.background = "linear-gradient(90deg," + cfg.accent + "," + cfg.accent2 + ")";
+      }
+      if (cfg.style === "glow") {
+        bar.style.boxShadow = "0 0 10px " + cfg.accent + ",0 0 24px " + rgba(cfg.accent, 0.55);
+      }
+      if (cfg.rounded) bar.style.borderRadius = "999px";
+      if (cfg.showPercent) {
+        badge.style[cfg.position === "top" ? "top" : "bottom"] = (cfg.height + 9) + "px";
+      }
+
+      var reduce = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      var target = 0;
+      var current = 0;
+      var raf = 0;
+      var lastPct = -1;
+      var lastLeft = -1;
+      var lastHidden = null;
+      var badgeOn = false;
+
+      function apply() {
+        var pct = Math.round(current * 100);
+        bar.style.width = (current * 100).toFixed(2) + "%";
+        if (pct !== lastPct) {
+          badge.textContent = pct + "%";
+          self.setAttribute("aria-valuenow", String(pct));
+          lastPct = pct;
+        }
+        var left = Math.round(Math.min(95, Math.max(5, current * 100)) * 10) / 10;
+        if (left !== lastLeft) {
+          badge.style.left = left + "%";
+          lastLeft = left;
+        }
+        var hidden = cfg.hideAtTop && current <= 0.001;
+        if (hidden !== lastHidden) {
+          wrap.classList.toggle("is-hidden", hidden);
+          lastHidden = hidden;
+        }
+        var showBadge = cfg.showPercent && current > 0.001;
+        if (showBadge !== badgeOn) {
+          badge.classList.toggle("is-on", showBadge);
+          badgeOn = showBadge;
+        }
+      }
+
+      function tick() {
+        raf = 0;
+        var ease = cfg.smooth && !reduce ? 0.16 : 1;
+        current += (target - current) * ease;
+        if (Math.abs(target - current) < 0.0006) current = target;
+        apply();
+        if (current !== target) raf = requestAnimationFrame(tick);
+      }
+
+      function measure() {
+        var doc = document.documentElement;
+        var max = doc.scrollHeight - window.innerHeight;
+        var y = window.pageYOffset || doc.scrollTop || 0;
+        target = max > 0 ? Math.min(1, Math.max(0, y / max)) : 0;
+        if (!raf) raf = requestAnimationFrame(tick);
+      }
+
+      window.addEventListener("scroll", measure, { passive: true });
+      window.addEventListener("resize", measure);
+      window.addEventListener("load", measure);
+      window.addEventListener("orientationchange", measure);
+
+      var ro = null;
+      if (typeof ResizeObserver !== "undefined" && document.body) {
+        ro = new ResizeObserver(measure);
+        ro.observe(document.body);
+      }
+
+      measure();
+      // Fonts and lazy images can change page height after first paint.
+      setTimeout(measure, 300);
+      setTimeout(measure, 1200);
+
+      self._cleanup = function () {
+        window.removeEventListener("scroll", measure);
+        window.removeEventListener("resize", measure);
+        window.removeEventListener("load", measure);
+        window.removeEventListener("orientationchange", measure);
+        if (ro) ro.disconnect();
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        root.textContent = "";
+        self._cleanup = null;
+      };
+    }
+
+    disconnectedCallback() {
+      if (this._cleanup) this._cleanup();
+    }
+  }
+
+  customElements.define("x-readora", ReadoraBar);
 })();
 </script>
-{% endif %}
+{%- endif -%}
 {% schema %}
 {
-  "name": "Readora",
+  "name": "Readora · Reading progress",
   "target": "body",
   "settings": []
 }
