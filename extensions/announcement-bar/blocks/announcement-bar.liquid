@@ -1,0 +1,56 @@
+{% assign cfg = app.metafields.readora.settings.value %}
+{% if cfg.active == true %}
+<x-readora data-settings="{{ cfg | json | escape }}" ></x-readora>
+<script>
+(()=>{
+ if(customElements.get('x-readora')) return;
+ function render(root,c,demo=false){
+  root.replaceChildren();
+  const el=(tag,text='',parent=root)=>{
+    const n=document.createElement(tag);
+    n.textContent=text;
+    parent.append(n);
+    return n;
+  };
+  const button=(text,fn)=>{
+    const b=el('button',text);
+    b.type='button';
+    b.style.cssText='margin:4px;padding:9px 14px;border:0;border-radius:8px;cursor:pointer;color:white;background:'+c.accent;
+    b.onclick=fn;
+    return b;
+  };
+  const copy=async(text,b)=>{
+    try {await navigator.clipboard.writeText(text); b.textContent='Copied!'}
+    catch {b.textContent='Select and copy manually'}
+  };
+  root.style.cssText='display:block;font:inherit;overflow-wrap:anywhere;padding:12px';
+  const floating=()=>{if(!demo)Object.assign(root.style,{position:'fixed',right:'12px',bottom:'12px',background:'white',borderRadius:'12px',boxShadow:'0 2px 15px #0002',zIndex:9999})};
+
+ root.style.padding='0';
+ if(!demo)Object.assign(root.style,{position:'fixed',left:0,right:0,zIndex:99999,[c.position==='bottom'?'bottom':'top']:0});
+ const bar=el('div');
+ bar.style.cssText='background:'+c.accent+';height:'+c.height+'px';
+ function update(){bar.style.width=(demo?64:Math.max(0,Math.min(100,scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight)*100)))+'%'}
+ update();
+ if(!demo){
+   window.addEventListener('scroll',update,{passive:true});
+   window.addEventListener('resize',update);
+   return ()=>{window.removeEventListener('scroll',update);window.removeEventListener('resize',update)};
+ }
+
+}
+
+ customElements.define('x-readora',class extends HTMLElement{
+   connectedCallback(){this.cleanup=render(this,JSON.parse(this.dataset.settings))}
+   disconnectedCallback(){this.cleanup?.()}
+ });
+})();
+</script>
+{% endif %}
+{% schema %}
+{
+  "name": "Readora",
+  "target": "body",
+  "settings": []
+}
+{% endschema %}
